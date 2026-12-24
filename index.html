@@ -2233,7 +2233,7 @@ G.endMission = (won, why) => {
   Sound.play(won ? 'win' : 'lose'); Menu.result = { won, why, d, stars, pay, unlock, time: m.time, kills: m.kills, taken: m.taken, dealt: m.dealt, diff: m.diff }; G.combat = 0; setState('result'); Menu.show('result');
 };
 G.pause = () => { if (G.state !== 'play') return; setState('pause'); Menu.show('pause'); };
-G.resume = () => { Menu.hide(); setState('play'); Input.lock(); };
+G.resume = () => { Menu.hide(); setState('play'); Input.lock(); Full.resume(); };
 G.onEscape = () => { if (G.state === 'play') G.pause(); else if (G.state === 'suitup' || G.state === 'cine') G.skip = true; else if (G.state === 'pause' && Menu.cur === 'pause') G.resume(); else if (Menu.cur && !['main', 'result'].includes(Menu.cur)) { Sound.play('back'); Menu.back(); } };
 /** Boss entrance: letterbox, slow push-in and a name card. */
 G.intro = function* (e, dist) {
@@ -2261,11 +2261,47 @@ const SuitUp = {
 // Skip cinematics with a key or a tap.
 addEventListener('keydown', e => { if (['Space', 'Enter'].includes(e.code)) G.skip = true; }); addEventListener('pointerdown', () => { if (G.state === 'cine' || G.state === 'suitup') G.skip = true; });
 
-const CAN_FULL = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
-function goFullscreen(on) {
-  const d = document.documentElement, f = d.requestFullscreen || d.webkitRequestFullscreen; if (on === false) { (document.exitFullscreen || document.webkitExitFullscreen || (() => { })).call(document); return; } if (!f) return;
-  try { const p = f.call(d, { navigationUI: 'hide' }); if (p && p.then) p.then(() => { if (TOUCH && screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => { }); if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ControlLeft']).catch(() => { }); }).catch(() => { }); } catch (e) { /* not allowed here */ }
-}
+/**
+ * Full screen. Esc leaves full screen as well as pausing, so the choice is remembered:
+ * leaving in the middle of play pauses the game, and Resume fills the screen again.
+ */
+const Full = {
+  root: document.documentElement, want: false, auto: true, out: false, left: -1e4, hint: 0, o: {},
+  get on() { return !!(document.fullscreenElement || document.webkitFullscreenElement); },
+  get can() { return !!((document.fullscreenEnabled || document.webkitFullscreenEnabled) && (this.root.requestFullscreen || this.root.webkitRequestFullscreen)); },
+  /** iPhones have no full screen for pages, but a game opened from the Home Screen has no browser bars. */
+  get shown() { return this.can || (/iPhone|iPod/.test(navigator.userAgent) && !navigator.standalone); },
+  get label() { return this.hint ? 'Tap Share, then Add to Home Screen' : this.on ? 'Exit full screen' : this.want ? 'Stay out of full screen' : 'Full screen'; },
+  /** Options: playing() and pause() for the game, touch() for phones, landscape to turn the screen, keys to capture. */
+  init(o) {
+    this.o = o; const changed = () => this.changed();
+    for (const t of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(t, changed);
+    document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) this.left = performance.now(); });
+    addEventListener('keydown', e => { if (e.key === 'Escape' && o.playing()) this.left = performance.now(); }, true); this.refresh();
+  },
+  enter() {
+    const was = this.want, no = () => { this.want = was; this.refresh(); }; this.want = true;
+    try {
+      const p = (this.root.requestFullscreen || this.root.webkitRequestFullscreen).call(this.root, { navigationUI: 'hide' });
+      if (p && p.then) p.then(() => { const s = screen.orientation, k = navigator.keyboard; if (this.o.landscape && this.o.touch() && s && s.lock) s.lock('landscape').catch(() => { }); if (this.o.keys && k && k.lock) k.lock(this.o.keys).catch(() => { }); }).catch(no);
+    } catch (e) { no(); /* the browser said no, play in the page */ }
+  },
+  toggle() {
+    if (!this.can) { clearTimeout(this.hint); this.hint = setTimeout(() => { this.hint = 0; this.refresh(); }, 7000); }
+    else if (this.on) { this.want = false; this.out = true; (document.exitFullscreen || document.webkitExitFullscreen).call(document); }
+    else if (this.want) this.want = false; else { this.enter(); return; }
+    this.refresh();
+  },
+  /** Call when play starts or resumes. Phones go full screen the first time without being asked. */
+  resume() { if (this.can && !this.on && (this.want || (this.auto && this.o.touch()))) this.enter(); },
+  changed() {
+    this.auto = false; if (this.on) this.want = true;
+    else if (!this.out) { if (this.o.playing()) { this.left = performance.now(); this.o.pause(); } else if (!document.pointerLockElement && performance.now() - this.left > 3000) this.want = false; }
+    this.out = false; this.refresh();
+  },
+  refresh() { for (const b of document.querySelectorAll('[data-full]')) { b.style.display = this.shown ? '' : 'none'; b.textContent = this.label; } }
+};
+Full.init({ playing: () => G.state === 'play', pause: () => G.pause(), touch: () => TOUCH, landscape: true, keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ControlLeft'] });
 
 const Menu = {
   cur: null, sel: null, diff: 'veteran', result: null, view: 'orbit', from: 'main', a: 2.2,
@@ -2285,7 +2321,7 @@ const Menu = {
   onoff(k, label) { return this.seg(k, label, [[true, 'On'], [false, 'Off']]); },
   head(t) { return `<div class="head"><h2>${t}</h2><span class="credits">${Save.credits.toLocaleString('en')} credits</span><button class="btn" data-do="back">Back</button></div>`; },
   html: {
-    main() { const n = nextMission(), items = [['start', Object.keys(Save.done).length || Save.seenIntro ? 'Continue' : 'Start game', 1], ['roam', 'Open world'], ['go:missions', 'Missions'], ['go:armory', 'Armory'], ['go:suits', 'Suit selection'], ['go:settings', 'Settings'], ['go:graphics', 'Graphics'], ['go:credits', 'Credits']]; return `<div class="screen" id="main"><div class="title">KESTREL<span>SOLACE BAY</span></div><nav>${items.map(([d, t, p], i) => `<button data-do="${d}" class="${p ? 'primary' : ''}" style="animation-delay:${i * 45}ms">${t}</button>`).join('')}</nav><footer><span>${n ? 'Next: ' + n.name : 'All missions complete'}</span><button data-do="mute">${SET.mute ? 'Sound is off' : 'Sound is on'}</button>${CAN_FULL ? '<button data-do="full">Full screen</button>' : ''}</footer></div>`; },
+    main() { const n = nextMission(), items = [['start', Object.keys(Save.done).length || Save.seenIntro ? 'Continue' : 'Start game', 1], ['roam', 'Open world'], ['go:missions', 'Missions'], ['go:armory', 'Armory'], ['go:suits', 'Suit selection'], ['go:settings', 'Settings'], ['go:graphics', 'Graphics'], ['go:credits', 'Credits']]; return `<div class="screen" id="main"><div class="title">KESTREL<span>SOLACE BAY</span></div><nav>${items.map(([d, t, p], i) => `<button data-do="${d}" class="${p ? 'primary' : ''}" style="animation-delay:${i * 45}ms">${t}</button>`).join('')}</nav><footer><span>${n ? 'Next: ' + n.name : 'All missions complete'}</span><button data-do="mute">${SET.mute ? 'Sound is off' : 'Sound is on'}</button>${Full.shown ? `<button data-do="full" data-full>${Full.label}</button>` : ''}</footer></div>`; },
     missions() {
       const all = [...MISSIONS, ...SECRETS], s = this.sel && all.includes(this.sel) ? this.sel : this.sel = nextMission() || MISSIONS[0], st = d => { const r = Save.done[d.id]; return r ? '★'.repeat(r.stars) + '☆'.repeat(3 - r.stars) : unlocked(d) ? '' : 'Locked'; }, row = (d, i) => `<button data-do="pick:${d.id}" class="${d === s ? 'sel' : ''} ${unlocked(d) ? '' : 'locked'}"><b>${i}</b><span>${d.secret && !unlocked(d) ? 'Undiscovered' : d.name}</span><em>${st(d)}</em></button>`; const open = unlocked(s), hid = s.secret && !open;
       return `<div class="screen"><div class="panel">${this.head('Missions')}<div class="msplit"><div class="scroll mlist">${MISSIONS.map((d, i) => row(d, i + 1)).join('')}<h3>Hidden missions: look for amber beams in the city</h3>${SECRETS.map(d => row(d, '?')).join('')}</div><div class="scroll mdetail"><h3>${hid ? 'Undiscovered' : s.name}</h3><p>${hid ? 'Explore the open world to find this mission.' : s.text}</p>${hid ? '' : `<ul>${s.goals.map(g => `<li>${g}</li>`).join('')}</ul><div class="diff">${Object.entries(DIFFS).map(([k, d]) => `<button data-do="diff:${k}" class="${k === this.diff ? 'sel' : ''}">${d.name}<small>${d.note}</small></button>`).join('')}</div><p>Reward: <span class="reward">${Math.round(s.pay * DIFFS[this.diff].pay * (Save.done[s.id] ? .5 : 1)).toLocaleString('en')} credits</span>${Save.done[s.id] ? ' for a replay' : ''}. Extra stars for finishing under ${clock(s.par)} and taking little damage.</p>`}<button class="btn solid" data-do="launch" ${open ? '' : 'disabled'}>${open ? 'Launch mission' : hid ? 'Not found yet' : 'Finish the mission before it'}</button></div></div></div></div>`;
@@ -2296,20 +2332,20 @@ const Menu = {
       const K = [['Move', 'W A S D'], ['Take off, climb', 'Space'], ['Boost', 'Shift'], ['Descend', 'Ctrl or C'], ['Look and aim', 'Mouse'], ['Pulse lances', 'Left click'], ['Missiles', 'Right click'], ['Lock on, next target', 'E'], ['Melee', 'F'], ['Nova Burst', 'R'], ['Hover hold', 'H'], ['Auto land', 'L'], ['Start a marked mission', 'G'], ['Pause', 'Esc']];
       return `<div class="screen"><div class="panel">${this.head('Settings')}<div class="scroll">${this.slider('master', 'Master volume', 0, 1, .05)}${this.slider('music', 'Music', 0, 1, .05)}${this.slider('sfx', 'Effects', 0, 1, .05)}${this.onoff('mute', 'Mute all sound')}${this.onoff('voice', 'Spoken radio')}${this.slider('sens', 'Look speed', .3, 2.5, .05)}${this.onoff('invert', 'Invert look')}${this.onoff('assist', 'Aim assist')}${TOUCH ? this.slider('touchSize', 'Button size', .8, 1.25, .05) + this.onoff('haptics', 'Vibration') : ''}${this.seg('time', 'Time of day', [['cycle', 'Moves'], ['day', 'Day'], ['dusk', 'Dusk'], ['night', 'Night']])}${this.seg('weather', 'Weather', [['dynamic', 'Changes'], ...Object.entries(WEATHER).map(([k, w]) => [k, w.name])])}<p class="sub">Controls</p>${TOUCH ? '<div class="prose"><p>Left thumb: move. Right thumb: drag anywhere to look, even while holding PULSE, FLY or BOOST. Hold FLY to take off and climb. HOVER stops you in the air, and LAND sets you down on whatever is below. The lances bend towards enemies near the crosshair.</p></div>' : ''}<div class="keys">${TOUCH ? '' : K.map(([a, b]) => `<div>${a}<b>${b}</b></div>`).join('')}</div><p class="sub">Progress</p><button class="btn" data-do="wipe">Erase saved progress</button></div></div></div>`;
     },
-    graphics() { return `<div class="screen"><div class="panel">${this.head('Graphics')}<div class="scroll"><div class="diff" style="max-width:760px">${TIERS.map(k => `<button data-do="quality:${k}" class="${SET.quality === k ? 'sel' : ''}">${QUALITY[k].name}<small>${QUALITY[k].note}</small></button>`).join('')}</div>${this.onoff('auto', 'Auto adjust')}<div class="prose"><p>Auto adjust lowers resolution, then the quality level, when the frame rate drops.</p></div>${this.slider('fov', 'Field of view', 55, 90, 1)}${this.slider('shake', 'Camera shake', 0, 1.5, .1)}${this.onoff('fps', 'Show frame rate')}${CAN_FULL ? '<button class="btn" data-do="full" style="margin-top:18px">Full screen</button>' : ''}</div></div></div>`; },
+    graphics() { return `<div class="screen"><div class="panel">${this.head('Graphics')}<div class="scroll"><div class="diff" style="max-width:760px">${TIERS.map(k => `<button data-do="quality:${k}" class="${SET.quality === k ? 'sel' : ''}">${QUALITY[k].name}<small>${QUALITY[k].note}</small></button>`).join('')}</div>${this.onoff('auto', 'Auto adjust')}<div class="prose"><p>Auto adjust lowers resolution, then the quality level, when the frame rate drops.</p></div>${this.slider('fov', 'Field of view', 55, 90, 1)}${this.slider('shake', 'Camera shake', 0, 1.5, .1)}${this.onoff('fps', 'Show frame rate')}${Full.shown ? `<button class="btn" data-do="full" data-full style="margin-top:18px">${Full.label}</button>` : ''}</div></div></div>`; },
     credits() { return `<div class="screen"><div class="panel">${this.head('Credits')}<div class="scroll prose"><p>KESTREL: Solace Bay is an original game. Its hero, city, villains, music and sounds were all made for it.</p><p>Directed by Jatin Claude. Design, code, models and score by Claude.</p><p>Rendered with three.js, used under the MIT licence. Copyright 2010 to 2026 three.js authors.</p><p>Every model is built from code when the game loads, and every sound is synthesised as you hear it. No pictures, recordings or fonts are downloaded.</p><p>Thank you for flying.</p></div></div></div>`; },
-    pause() { const m = G.mission; return `<div class="screen center"><div class="card"><h2>Paused</h2><p>${m ? m.def.name + ', ' + m.k.name : 'Flying free over Solace Bay'}</p><div class="stack"><button class="btn solid" data-do="resume">Resume</button>${m ? '<button class="btn" data-do="retry">Restart mission</button><button class="btn" data-do="roam">Leave for open world</button>' : ''}<button class="btn" data-do="go:settings">Settings</button><button class="btn" data-do="go:graphics">Graphics</button><button class="btn" data-do="menu">Main menu</button></div></div></div>`; },
+    pause() { const m = G.mission; return `<div class="screen center"><div class="card"><h2>Paused</h2><p>${m ? m.def.name + ', ' + m.k.name : 'Flying free over Solace Bay'}</p><div class="stack"><button class="btn solid" data-do="resume">Resume</button>${m ? '<button class="btn" data-do="retry">Restart mission</button><button class="btn" data-do="roam">Leave for open world</button>' : ''}<button class="btn" data-do="go:settings">Settings</button><button class="btn" data-do="go:graphics">Graphics</button>${Full.shown ? `<button class="btn" data-do="full" data-full>${Full.label}</button>` : ''}<button class="btn" data-do="menu">Main menu</button></div></div></div>`; },
     result() { const r = this.result, nx = !r.d.secret && MISSIONS[MISSIONS.indexOf(r.d) + 1], end = r.won && r.d.id === 'm9'; return `<div class="screen center"><div class="card ${r.won ? 'win' : 'fail'}"><h2>${end ? 'Morning holds' : r.won ? 'Mission complete' : 'Mission failed'}</h2><p>${r.won ? (end ? 'Heliarch has fallen and the mirrors are going dark. Solace Bay is safe, and it knows your name.' : r.d.name + ' on ' + DIFFS[r.diff].name) : r.why}</p>${r.won ? `<div class="stars" aria-label="${r.stars} of 3 stars">${[0, 1, 2].map(i => i < r.stars ? `<i style="animation-delay:${.3 + i * .25}s">★</i>` : '★').join('')}</div>` : ''}<dl class="stats"><dt>Time</dt><dd>${clock(r.time)}</dd><dt>Enemies defeated</dt><dd>${r.kills}</dd><dt>Damage dealt</dt><dd>${Math.round(r.dealt).toLocaleString('en')}</dd><dt>Damage taken</dt><dd>${Math.round(r.taken)}</dd>${r.won ? `<dt>Reward</dt><dd class="reward">${r.pay.toLocaleString('en')} credits</dd>` : ''}</dl>${r.unlock ? `<p class="reward" style="margin:14px 0 0">${r.unlock}.</p>` : ''}<div class="inline">${r.won ? (nx && unlocked(nx) ? '<button class="btn solid" data-do="next">Next mission</button>' : '') : '<button class="btn solid" data-do="retry">Try again</button>'}<button class="btn" data-do="roam">Open world</button><button class="btn" data-do="armory">Armory</button>${r.won ? '<button class="btn" data-do="retry">Replay</button>' : ''}<button class="btn" data-do="menu">Main menu</button></div></div></div>`; }
   },
   act: {
-    start() { if (TOUCH) goFullscreen(); const n = nextMission(); Save.seenIntro = true; Save.write(); SuitUp.start(() => n ? G.startMission(n, this.diff) : G.freeRoam()); },
-    roam() { if (TOUCH) goFullscreen(); if (G.state === 'menu') SuitUp.start(() => G.freeRoam()); else G.freeRoam(); },
+    start() { const n = nextMission(); Save.seenIntro = true; Save.write(); SuitUp.start(() => n ? G.startMission(n, this.diff) : G.freeRoam()); Full.resume(); },
+    roam() { if (G.state === 'menu') SuitUp.start(() => G.freeRoam()); else G.freeRoam(); Full.resume(); },
     go(v) { const f = this.from; this.show(v); if (!['main', 'pause'].includes(f)) this.from = 'main'; }, back() { this.back(); }, menu() { this.main(); }, armory() { this.main(); this.show('armory'); this.from = 'main'; }, resume() { G.resume(); },
-    pick(id) { this.sel = [...MISSIONS, ...SECRETS].find(d => d.id === id); this.redraw(); }, diff(k) { this.diff = k; this.redraw(); }, launch() { if (TOUCH) goFullscreen(); if (unlocked(this.sel)) G.startMission(this.sel, this.diff); },
-    retry() { const d = G.mission ? G.mission.def : this.result.d; G.startMission(d, G.lastDiff); }, next() { G.startMission(MISSIONS[MISSIONS.indexOf(this.result.d) + 1], G.lastDiff); },
+    pick(id) { this.sel = [...MISSIONS, ...SECRETS].find(d => d.id === id); this.redraw(); }, diff(k) { this.diff = k; this.redraw(); }, launch() { if (unlocked(this.sel)) G.startMission(this.sel, this.diff); Full.resume(); },
+    retry() { const d = G.mission ? G.mission.def : this.result.d; G.startMission(d, G.lastDiff); Full.resume(); }, next() { G.startMission(MISSIONS[MISSIONS.indexOf(this.result.d) + 1], G.lastDiff); Full.resume(); },
     up(k) { const c = UPGRADES[k].cost * (Save.up[k] + 1); if (Save.up[k] < 5 && Save.credits >= c) { Save.credits -= c; Save.up[k]++; Save.write(); G.player.stats(); Sound.play('buy'); this.redraw(); } },
     suit(k) { this.preview = k === Save.suit ? null : k; G.player.wear(k); this.pose(); Sound.play('clank'); this.redraw(); }, wear(k) { Save.suit = k; Save.write(); this.preview = null; G.player.wear(k); this.pose(); Sound.play('buy'); this.redraw(); }, buy(k) { const s = SUITS[k]; if (Save.credits >= s.cost && !Save.suits.includes(k) && (!s.need || Save.done[s.need])) { Save.credits -= s.cost; Save.suits.push(k); this.act.wear.call(this, k); } },
-    set(kv) { const [k, v] = kv.split('='); SET[k] = v === 'true' ? true : v === 'false' ? false : v; Save.write(); Sound.applyVolumes(); $('#fps').classList.toggle('off', !SET.fps); this.redraw(); }, quality(k) { SET.auto = SET.auto && true; View.setQuality(k, true); this.redraw(); }, mute() { SET.mute = !SET.mute; Save.write(); Sound.applyVolumes(); this.redraw(); }, full() { goFullscreen(!(document.fullscreenElement || document.webkitFullscreenElement)); },
+    set(kv) { const [k, v] = kv.split('='); SET[k] = v === 'true' ? true : v === 'false' ? false : v; Save.write(); Sound.applyVolumes(); $('#fps').classList.toggle('off', !SET.fps); this.redraw(); }, quality(k) { SET.auto = SET.auto && true; View.setQuality(k, true); this.redraw(); }, mute() { SET.mute = !SET.mute; Save.write(); Sound.applyVolumes(); this.redraw(); }, full() { Full.toggle(); },
     wipe(v, b) { if (b.dataset.sure) { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* no storage */ } Save.write = () => { }; location.reload(); } else { b.dataset.sure = 1; b.textContent = 'Press again to erase everything'; } }
   },
   /** Slow camera moves behind the menus. */
