@@ -10,6 +10,13 @@
 <title>KESTREL: Solace Bay</title>
 <meta name="claude:search" content="An original 3D open-world superhero flight game. The player flies a winged armored suit between the towers of a futuristic island city, fights drones, gunships and three bosses, rescues people and buys new suits. Dusk skyline, neon and rain, with a helmet display. Works with keyboard and mouse or with a touch joystick and buttons.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a1420'/%3E%3Cpath d='M3 8l13 9 13-9-13 18z' fill='%2345f5c8'/%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-title" content="KESTREL">
+<script>
+// Lets the browser install the game and play it offline (sw.js). A double-clicked file has no web address, so it skips this.
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+</script>
 <!--
   KESTREL: Solace Bay
   An original open-world flight-combat game in one file.
